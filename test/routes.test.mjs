@@ -143,6 +143,56 @@ try {
   check('a request the host refuses is not served', refusedAnswer.status === 403)
   check('a refused request says what is wrong', refusedAnswer.body.error.code === 'forbidden')
 
+  /* ---- DSH 0.2.3+: connection.admit replaced requestRejection ---- */
+  const admitCtx = (admit) => {
+    const made = makeCtx()
+    delete made.ctx.connection.requestRejection
+    made.ctx.connection.admit = admit
+    return made
+  }
+
+  let admittedFacts
+  const allowed = admitCtx((facts) => {
+    admittedFacts = facts
+    return { peer: { id: 'browser' } }
+  })
+  apply(allowed.ctx, { trace: false })
+  const allowedAnswer = await send(allowed.routes[0], { body: {} })
+  check('a host that admits through admit serves the route', allowedAnswer.status === 200 && allowedAnswer.body.ok === true)
+  check('the host capability report knows admit', allowedAnswer.body.value.diag.host.ok === true)
+  // The host's own check gets a normalized absolute URL. A bare path makes a
+  // credential provider that parses `facts.url` throw, which becomes a 503.
+  check('admit receives a full request URL rather than a bare path',
+    admittedFacts !== undefined
+    && admittedFacts.url === 'http://localhost/diff-review/api/list'
+    && admittedFacts.method === 'POST'
+    && admittedFacts.headers !== null && typeof admittedFacts.headers === 'object')
+
+  const denied = admitCtx(() => ({ rejection: 403 }))
+  apply(denied.ctx, { trace: false })
+  const deniedAnswer = await send(denied.routes[0], { body: {} })
+  check('an admit rejection is not served', deniedAnswer.status === 403)
+  check('an admit rejection says what is wrong', deniedAnswer.body.error.code === 'forbidden')
+
+  const thrown = admitCtx(() => { throw new Error('cannot get property "connection.authentication" without inject') })
+  apply(thrown.ctx, { trace: false })
+  const thrownAnswer = await send(thrown.routes[0], { body: {} })
+  check('an admit that throws fails closed', thrownAnswer.status === 403)
+
+  // The real host only lets a scope that declares connection.authentication
+  // call admit. The plugin asks for that scope with ctx.inject; the root
+  // connection here throws, so a call made from the wrong scope is visible.
+  const scoped = admitCtx(() => { throw new Error('cannot get property "connection.authentication" without inject') })
+  const loginConnection = { admit: () => ({ peer: { id: 'browser' } }) }
+  scoped.ctx.inject = (names, callback) => {
+    check('the admission scope declares the nested auth service', names.includes('connection') && names.includes('connection.authentication'))
+    callback({ get: (name) => (name === 'connection' ? loginConnection : undefined) })
+    return () => {}
+  }
+  apply(scoped.ctx, { trace: false })
+  const scopedAnswer = await send(scoped.routes[0], { body: {} })
+  check('admission is called from the injected scope', scopedAnswer.status === 200 && scopedAnswer.body.ok === true)
+
   /* ---- the two write paths and their refusals ---- */
   // Park a write so that there is something to answer about.
   files.set('D:/w/a.txt', 'alpha\n')

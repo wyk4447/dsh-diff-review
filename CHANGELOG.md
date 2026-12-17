@@ -2,6 +2,20 @@
 
 按能力分组，不按版本罗列。想看某次发布了什么，看 `package.json` 的版本号与本文件的「版本对应」表。
 
+## 1.0.9
+
+DSH 0.3.0 升级带来的一个硬破坏：浏览器信任校验的入口换了名字。
+
+### `connection.admit` 取代 `requestRejection`
+
+- **症状（升级后）**：面板轮询与心跳全部失败，闸门永远「未布防」，写入、修改、删除直接放行——插件看起来还装在那儿，实际已经不拦任何东西。
+- **原因**：DSH 0.2.3 删掉了 `ctx.connection.requestRejection(req)`，改成 `connection.admit(req)`，后者回答 `{ peer }` 或 `{ rejection: status }`。旧代码在路由入口直接调用已不存在的函数，每个请求都抛 TypeError。
+- **现在**：新增 `refusalOf(req)` 适配层——宿主有 `requestRejection` 就照旧用；没有则用 `admit`。`admit` 要读嵌套的 `connection.authentication`，Cordis 只允许声明过该依赖的上下文读取，所以通过 `ctx.inject(['connection', 'connection.authentication'], …)` 得到的子作用域调用；老宿主没有这个嵌套服务，子作用域不会生效，自动回落旧接口。
+- `admit` 返回 `{ rejection: n }` 时把 n 透传为 HTTP 状态；抛异常或读不到 connection 一律按 403 fail-closed，不会变成放行。
+- 启动自检项 `ctx.connection.requestRejection` 改为「存在 `requestRejection` 或 `admit` 任一即可」。
+- `admit` 收的是「请求事实」而不是裸 `IncomingMessage`：URL 按 Host 头补成绝对地址，`method`/`headers`/`socket` 原样带上（宿主自己的授权监听器也是这么做的）。
+- 断言 1060 → **1068**（路由 29 → **37**：admit 放行、admit 拒绝、admit 抛错 fail-closed、注入作用域声明与调用、自检报告、请求事实形状，共 8 项）。
+
 ## 1.0.8
 
 一个「明明关掉了还在弹」的 bug，以及它背后那个一直存在、只是没人注意的设计错误。
@@ -236,3 +250,4 @@
 | 1.0.6 | `/diff-review on\|off\|status` 命令、没人理的删除改成拦下 |
 | 1.0.7 | 回收不再被引用的快照、诊断日志超过 5MB 自动轮转 |
 | 1.0.8 | 面板只为眼前这个对话自动弹出，关掉的对话不再弹空面板 |
+| 1.0.9 | 适配 DSH 0.3.0：`connection.admit` 取代已删除的 `requestRejection`，路由不再 500、闸门重新布防 |

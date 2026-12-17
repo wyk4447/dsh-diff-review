@@ -406,7 +406,9 @@ dsh plugin add github:wyk4447/dsh-diff-review
 
 > **兼容的 DSH 版本**：`engines.dsh` = `>=0.2.1-rc.1 <0.4.0-0`（整个 `0.2.x` 与 `0.3.x`）。DSH 导入前会比对这条范围（预发布版参与匹配），不匹配就拒绝加载整个插件、把它变成一条 `disabled: true` 的孤儿行。0.1.0 写的是 `<0.2.2-0`，升级到 DSH `0.2.2-rc.1` 后就会被判不兼容；0.1.1 起放宽；**1.0.3 起放宽到 0.3.x**——原先的上界 `<0.3.0-0` 正好卡在宿主升到 0.3 的那一天，插件会被静默跳过（不是报错，是凭空消失）。
 >
-> 插件启动时会自检宿主提供的接口（`ctx.fs.*`、`ctx.get`、`ctx.effect`、`ctx.on`、`ctx.webServer.register`、`ctx.connection.requestRejection`）。少哪一个，右侧「改动审查」Tab 的自检卡会直接写出来，而不是让你对着一个不弹的面板猜。
+> 插件启动时会自检宿主提供的接口（`ctx.fs.*`、`ctx.get`、`ctx.effect`、`ctx.on`、`ctx.webServer.register`、`ctx.connection` 的 `requestRejection` 或 `admit` 之一）。少哪一个，右侧「改动审查」Tab 的自检卡会直接写出来，而不是让你对着一个不弹的面板猜。
+>
+> **DSH 0.2.3 起 `connection.requestRejection` 已删除**：0.3.x 上由 `connection.admit`（回答 `{ peer }` 或 `{ rejection: status }`）负责校验浏览器信任，插件通过 `ctx.inject(['connection', 'connection.authentication'], …)` 的子作用域调用它；更老的宿主继续走 `requestRejection`。1.0.9 之前的版本在 0.3.x 上路由全部报错、闸门永不布防，请升级。
 
 > **构建脚本**：Git 托管的插件靠 `prepare` 脚本构建，pnpm 默认拦 `allowBuilds`。本插件**零依赖、没有任何 `prepare`/`install` 脚本**，正常不需要放行；只有你在这仓库里自己加了构建步骤时，才需要把 pnpm 打印的 key 写进 `~/.dsh/profiles/<profile>/pnpm-workspace.yaml` 的 `allowBuilds`。
 
@@ -569,7 +571,7 @@ Select-String -Path ~\.dsh\logs\diff-review.log -Pattern '"tool":"write"'
 - **内联脚本**：`node`/`python` 带 `-e`/`-c` 时先取 payload 原文，抹掉字符串字面量与 `console.log`/`process.stdout.write`（打印不是写盘），再把标识符去掉下划线后比对写词表；`open` 的写模式靠正则带调用括号判，避免只读脚本被拦。任何一处判不清就整条照常确认，`cmd /c`、`bash -c` 不走这条捷径。
 - **步骤清单**：算不出 diff 的命令在服务端就按语句拆成 `steps[]`（`cd`/`note`/`write`/`delete`/`run`/`opaque`），随 `list` 一起透出。面板先画清单、原命令折叠；没有清单时原命令直接展开，不会出现「藏起来的唯一审查内容」。括号不平衡的碎片会并进补全它的那一句 —— `splitStatements` 的断句是为闸门服务的，不该决定读者看到几行。
 - **`.NET` 归属**：成员名只是线索，`::` 前面的类型才是判据。`SHA256]::Create()` 造的是内存对象，`File]::Create('a')` 才碰磁盘；两者同名。所属类型够不着磁盘**且**没有路径实参时，这个调用不算改写。
-- **通道**：自建同源 HTTP 路由 `/diff-review/api/{list,detail,decide,history,historyClear,historyDetail,restore,applyEdited}`，前面挂 `ctx.connection.requestRejection` 做浏览器信任校验。Electron 壳把 `dsh-app://app/` 的请求转发到 Host 并自动带认证 cookie，所以浏览器侧同源可达；从 Node 直接探测会 403，属正常。
+- **通道**：自建同源 HTTP 路由 `/diff-review/api/{list,detail,decide,history,historyClear,historyDetail,restore,applyEdited}`，前面挂 `connection.admit`（DSH 0.2.3+）或 `connection.requestRejection`（更老宿主）做浏览器信任校验。Electron 壳把 `dsh-app://app/` 的请求转发到 Host 并自动带认证 cookie，所以浏览器侧同源可达；从 Node 直接探测会 403，属正常。
 - **diff**：自己算 LCS（`Int32Array` DP，超 400 万格降级为全删全增），零外部依赖。
 - **布防**：侧边栏轮询 `list`，该调用同时刷新心跳；心跳 180s 内有效才算「布防」，否则一律放行。**有改动时 1.2s 一次、没事时 5s 一次、页面看不见时 15s 一次**，同一时刻只发一个请求——原来是不管有没有事都每 1.2s 敲一次门（一分钟 75 次）。窗口不可见时 Chromium 把定时器压到约 60s 一跳，窗口必须留得比这个大，否则切走窗口就等于放行。
 - **快照**：`lib/history.js`，整份原文副本而不是补丁链（补丁链要每一跳都能重放，副本就是状态本身，还原不会半路失败）。内容寻址（`sha256` 命名 blob）自动去重，`index.json` 先写临时文件再 rename（临时名带进程号与计数，两个窗口不会撞名）。**索引先落盘、blob 后回收**：反过来写的话，崩在两步之间会让整个对话的还原无声失效，而面板显示成空 diff。索引坏了读成空、坏文件改名留底、统计里标出「这个对话的索引坏过」——不抛异常，因为抛异常会连带闸门一起挂掉。抓取时机在**你答复之前**——超时是 fail-open 放行（**删除除外：没人点头的删除会被拦下，文件原样还在**），等答复完再抓原文已经没了。删除走 `ctx.fs.deleteFile`、还原走 `ctx.fs.writeText`，还原时带上宿主给的版本号做原子校验（对不上就拒写），另有一层路径围栏挡住 `.git/`、DSH 自己的目录、`~/.dsh/` 与 Windows 系统目录。
